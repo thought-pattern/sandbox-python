@@ -134,7 +134,7 @@ class FirstProcess:
         try:
             while True:
                 information = signal_sigwaitinfo(HELD_SIGNALS)
-                number, sender = information.si_signo, information.si_pid
+                number, sender = getattr(information, "si_signo", 0), getattr(information, "si_pid", -1)
                 if number == SIGCHLD:
                     self.reap_orphans()
                 elif self.accepts(sender):
