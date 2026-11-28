@@ -36,7 +36,7 @@ ignore = ["**/*_pb2.py", "**/*_pb2_grpc.py"]
 [tool.vulture]
 paths = ["container", "tests"]
 exclude = ["*_pb2.py", "*_pb2_grpc.py"]
-min_confidence = 60
+min_confidence = 65
 ignore_names = [
     "cancel_futures",
     "exc_type",
