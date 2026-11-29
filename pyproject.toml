@@ -50,5 +50,3 @@ ignore_names = [
 
 [tool.bandit]
 exclude_dirs = ["/.venv/"]
-# Inside its isolated container network namespace, the sandbox health server listens on 0.0.0.0 so the host reaches it.
-skips = ["B104"]
