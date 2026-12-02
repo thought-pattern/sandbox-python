@@ -8,7 +8,7 @@ here holds an output whole: a parser reads one line at a time, and a kept copy i
 from base64 import b64decode
 from codecs import getincrementaldecoder
 from hashlib import sha256
-from json import loads as json_loads
+from json import JSONDecodeError, JSONDecoder, loads as json_loads
 from os import fdopen, fsdecode, fsencode, fsync, scandir
 from pathlib import Path
 from posixpath import normpath, relpath
@@ -41,10 +41,79 @@ def text_lines(lines) -> list:
     return found
 
 
-def json_document(lines):
-    """The one JSON document an output holds."""
-    document = json_loads("".join(lines))
-    return document
+def package_list_entries(output, max_bytes: int, chunk_bytes: int = 65536) -> list:
+    """Stream-decode a JSON array of package objects from binary `output`, bounded to `max_bytes` raw bytes."""
+    decoder = getincrementaldecoder("utf-8")(errors="replace")
+    json_decoder = JSONDecoder()
+    buffer = ""
+    pos = 0
+    total_bytes = 0
+    eof = False
+
+    def refill() -> bool:
+        nonlocal buffer, pos, total_bytes, eof
+        if pos:
+            buffer = buffer[pos:]
+            pos = 0
+        if eof:
+            return False
+        while True:
+            chunk = output.read(chunk_bytes)
+            if not chunk:
+                eof = True
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    buffer += tail
+                    return True
+                return False
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise OverflowError("Package list JSON output exceeds its byte allowance")
+            decoded = decoder.decode(chunk, final=False)
+            if decoded:
+                buffer += decoded
+                return True
+
+    def next_token() -> str:
+        nonlocal pos
+        while True:
+            while pos < len(buffer) and buffer[pos] in " \t\r\n":
+                pos += 1
+            if pos < len(buffer):
+                return buffer[pos]
+            if not refill():
+                return ""
+
+    if next_token() != "[":
+        raise ValueError("Package list JSON output must be a JSON array")
+    pos += 1
+    entries = []
+    while True:
+        token = next_token()
+        if token == "]":
+            pos += 1
+            break
+        if entries:
+            if token != ",":
+                raise ValueError("Package list JSON array is malformed")
+            pos += 1
+            token = next_token()
+        if token != "{":
+            raise ValueError("Package list JSON array entries must be objects")
+        while True:
+            try:
+                item, end = json_decoder.raw_decode(buffer, pos)
+                break
+            except JSONDecodeError as err:
+                if not refill():
+                    raise ValueError("Package list JSON output is malformed") from err
+        if not isinstance(item, dict):
+            raise ValueError("Package list JSON array entries must be objects")
+        entries.append(item)
+        pos = end
+    if next_token():
+        raise ValueError("Package list JSON output has trailing content")
+    return entries
 
 
 def log_commits(lines) -> list:

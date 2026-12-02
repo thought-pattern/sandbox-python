@@ -15,7 +15,12 @@ def append_metric(lines: list, name: str, kind: str, description: str, samples: 
     """Append one metric family, omitting missing or invalid observations rather than synthesizing zero."""
     rendered = []
     for value, labels in samples:
-        if type(value) not in (bool, int, float) or not isfinite(value):
+        if type(value) not in (bool, int, float):
+            continue
+        try:
+            if not isfinite(value):
+                continue
+        except OverflowError:
             continue
         escaped = {key: str(label).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"') for key, label in labels.items()}
         suffix = ",".join(key + '="' + label + '"' for key, label in sorted(escaped.items()))

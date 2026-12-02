@@ -66,6 +66,19 @@ def operation_counts() -> dict:
     return counts
 
 
+def newer_timestamp(candidate: str, current: str) -> bool:
+    """Return whether `candidate` is a non-empty timestamp at least as recent as `current`."""
+    if not candidate:
+        return False
+    if not current:
+        return True
+    try:
+        newer = datetime.fromisoformat(candidate) >= datetime.fromisoformat(current)
+    except ValueError:
+        newer = candidate >= current
+    return newer
+
+
 class WorkspaceHealth:
     """The tool server's figures since it started; every method takes the lock only briefly, from any request thread.
 
@@ -94,31 +107,31 @@ class WorkspaceHealth:
         A tool call that `waits` for a tool slot is held as waiting until `admitted`; any other call runs at once.
         """
         key = uuid4().hex
-        now = monotonic()
-        observed_at = datetime.now(UTC).isoformat()
         request_id = ids.get("request_id", "")
         tracked_request_id = request_id if type(request_id) is str else ""
-        item = {
-            "operation": operation,
-            "request_id": tracked_request_id,
-            "ids": health_ids(ids),
-            "accepted": now,
-            "accepted_at": observed_at,
-        }
-        if not waits:
-            item["started"] = now
+        filtered_ids = health_ids(ids)
         with self.lock:
+            now = monotonic()
+            observed_at = datetime.now(UTC).isoformat()
+            item = {
+                "operation": operation,
+                "request_id": tracked_request_id,
+                "ids": filtered_ids,
+                "accepted": now,
+                "accepted_at": observed_at,
+            }
+            if not waits:
+                item["started"] = now
             self.items[key] = item
             self.count_received(operation, observed_at)
         return key
 
     def admitted(self, key: str) -> None:
         """Hold a waiting tool call as running from now, when it takes its tool slot."""
-        now = monotonic()
         with self.lock:
             item = self.items.get(key, {})
             if item:
-                item["started"] = now
+                item["started"] = monotonic()
 
     def running_requests(self) -> list:
         """The request IDs of the calls accepted and not yet answered, waiting for a tool slot or running, so a caller
@@ -131,14 +144,16 @@ class WorkspaceHealth:
     def count_received(self, operation: str, observed_at: str) -> None:
         """Count one call received; the lock is held."""
         self.requests["received"] = self.requests.get("received", 0) + 1
-        self.requests["last_received_at"] = observed_at
+        if newer_timestamp(observed_at, self.requests.get("last_received_at", "")):
+            self.requests["last_received_at"] = observed_at
         row = self.requests.get("by_operation", {}).setdefault(operation, operation_counts())
         row["received"] = row.get("received", 0) + 1
 
     def count_answer(self, operation: str, outcome: str, error_kind: str, observed_at: str) -> None:
         """Count one reply sent by operation and outcome, and its error kind; the lock is held."""
         self.requests["responses"] = self.requests.get("responses", 0) + 1
-        self.requests["last_response_at"] = observed_at
+        if newer_timestamp(observed_at, self.requests.get("last_response_at", "")):
+            self.requests["last_response_at"] = observed_at
         row = self.requests.get("by_operation", {}).setdefault(operation, operation_counts())
         row["responses"] = row.get("responses", 0) + 1
         outcomes = row.get("outcomes", {})
@@ -146,16 +161,17 @@ class WorkspaceHealth:
         if error_kind:
             kinds = self.errors.get("by_kind", {})
             kinds[error_kind] = kinds.get(error_kind, 0) + 1
-            self.errors["last"] = {"kind": error_kind, "operation": operation, "observed_at": observed_at}
+            if newer_timestamp(observed_at, self.errors.get("last", {}).get("observed_at", "")):
+                self.errors["last"] = {"kind": error_kind, "operation": operation, "observed_at": observed_at}
 
     def finished(self, key: str, outcome: str, error_kind: str = "") -> bool:
         """Record a running call's reply; return whether the key was held, so a call finishes once."""
-        now = monotonic()
-        observed_at = datetime.now(UTC).isoformat()
         with self.lock:
             item = self.items.pop(key, {})
             if not item:
                 return False
+            now = monotonic()
+            observed_at = datetime.now(UTC).isoformat()
             operation = item.get("operation", "")
             started = item.get("started", now)
             elapsed = max(0.0, now - started)
@@ -184,8 +200,8 @@ class WorkspaceHealth:
 
     def refused(self, operation: str, outcome: str, error_kind: str) -> None:
         """Count a call answered without running: no key, an invalid request, no root Task or an unknown tool."""
-        observed_at = datetime.now(UTC).isoformat()
         with self.lock:
+            observed_at = datetime.now(UTC).isoformat()
             self.count_received(operation, observed_at)
             self.count_answer(operation, outcome, error_kind, observed_at)
             self.timing["terminal_count"] = self.timing.get("terminal_count", 0) + 1

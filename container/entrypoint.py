@@ -262,9 +262,9 @@ if __name__ == "__main__":
     # The entrypoint is the container's first process and execs the server in its place. A stop signal that arrives
     # before the server reads its signals stays pending for it instead of being dropped, as a first process drops a
     # signal it has no handler for (first_process.py).
-    hold_signals()
     try:
+        hold_signals()
         main()
-    except RuntimeError as err:
+    except (RuntimeError, OSError) as err:
         # A start the entrypoint refuses ends with its reason on one line and exit status 1, not a traceback.
         raise SystemExit(f"Workspace entrypoint refused the start: {err}") from err

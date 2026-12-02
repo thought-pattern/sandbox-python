@@ -17,12 +17,25 @@ held signals and gives SIGPIPE and SIGXFSZ back the default actions a newly star
 in its own place, with the same process, environment and descriptors.
 """
 
-from errno import ENOENT
+from errno import EACCES, ENOENT
 from logging import getLogger as logging_getLogger
-from os import WNOHANG, defpath as os_defpath, getpid as os_getpid, waitpid as os_waitpid
+from os import (
+    WNOHANG,
+    X_OK,
+    access as os_access,
+    defpath as os_defpath,
+    fspath as os_fspath,
+    getcwd as os_getcwd,
+    getpid as os_getpid,
+    pathsep as os_pathsep,
+    sep as os_sep,
+    stat as os_stat,
+    waitpid as os_waitpid,
+)
+from os.path import isabs as os_path_isabs, join as os_path_join
 from pathlib import Path
-from shutil import which as shutil_which
 from signal import SIG_BLOCK, SIGCHLD, SIGINT, SIGTERM, pthread_sigmask as signal_pthread_sigmask
+from stat import S_ISDIR
 from sys import executable as sys_executable, modules as sys_modules, platform as sys_platform
 from threading import Event as threading_Event, Lock as threading_Lock
 
@@ -49,12 +62,53 @@ def hold_signals() -> None:
     signal_pthread_sigmask(SIG_BLOCK, HELD_SIGNALS)
 
 
-def program_command(command, shell: bool, environment: dict) -> list:
+def resolve_program(executable: str, environment: dict, working_directory: str | Path = "") -> str:
+    """Resolve `executable` relative to `working_directory` and `environment`'s PATH as direct execution does.
+
+    An explicit path that exists without execute permission (or is a directory) raises PermissionError instead of
+    FileNotFoundError, and a bare name preserves PermissionError when every matching PATH entry lacked execute
+    permission.
+    """
+    base = os_fspath(working_directory) if working_directory else os_getcwd()
+    if not os_path_isabs(base):
+        base = os_path_join(os_getcwd(), base)
+    if os_sep in executable:
+        candidate = os_path_join(base, executable)
+        metadata = os_stat(candidate)
+        if S_ISDIR(metadata.st_mode) or not os_access(candidate, X_OK):
+            raise PermissionError(EACCES, "Permission denied", executable)
+        return candidate
+    if not executable:
+        raise FileNotFoundError(ENOENT, "No such file or directory", executable)
+    search_path = environment.get("PATH", os_defpath)
+    if not search_path:
+        raise FileNotFoundError(ENOENT, "No such file or directory", executable)
+    permission_denied = False
+    for entry in search_path.split(os_pathsep):
+        directory = os_path_join(base, entry or ".")
+        candidate = os_path_join(directory, executable)
+        try:
+            metadata = os_stat(candidate)
+        except PermissionError:
+            permission_denied = True
+            continue
+        except OSError:
+            continue
+        if S_ISDIR(metadata.st_mode) or not os_access(candidate, X_OK):
+            permission_denied = True
+            continue
+        return candidate
+    if permission_denied:
+        raise PermissionError(EACCES, "Permission denied", executable)
+    raise FileNotFoundError(ENOENT, "No such file or directory", executable)
+
+
+def program_command(command, shell: bool, environment: dict, working_directory: str | Path = "") -> list:
     """The command that starts a tool's program through PROGRAM_START.
 
-    The program is found as starting it directly finds it: a name with a slash is the path itself, any other name is
-    searched for along the PATH of the environment it runs with. A program that cannot be found raises
-    FileNotFoundError before anything starts, as starting it directly raises.
+    The program is found as starting it directly in `working_directory` finds it: a name with a slash is the path
+    itself, any other name is searched for along the PATH of the environment it runs with. Missing or non-executable
+    programs raise FileNotFoundError or PermissionError before anything starts, as starting them directly raises.
     """
     if shell:
         arguments = ["/bin/sh", "-c", command]
@@ -62,9 +116,7 @@ def program_command(command, shell: bool, environment: dict) -> list:
         arguments = [command]
     else:
         arguments = [*command]
-    program = shutil_which(arguments[0], path=environment.get("PATH", os_defpath))
-    if not program:
-        raise FileNotFoundError(ENOENT, "No such file or directory", arguments[0])
+    program = resolve_program(os_fspath(arguments[0]), environment, working_directory)
     started = [sys_executable, "-I", "-S", "-c", PROGRAM_START, program, *arguments]
     return started
 

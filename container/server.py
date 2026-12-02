@@ -23,6 +23,7 @@ from logging import (
     basicConfig as logging_basicConfig,
     getLogger as logging_getLogger,
 )
+from math import isfinite as math_isfinite
 from os import (
     O_CLOEXEC,
     O_DIRECTORY,
@@ -68,7 +69,7 @@ from threading import (
     RLock as threading_RLock,
     Thread as threading_Thread,
 )
-from time import monotonic as time_monotonic
+from time import monotonic as time_monotonic, time_ns as time_time_ns
 from unicodedata import normalize as unicodedata_normalize
 from uuid import UUID, uuid4
 
@@ -90,12 +91,12 @@ from process_output import (
     RUN_OUTPUT_STREAMS,
     decode_path_text,
     encode_path_bytes,
-    json_document,
     keep_output,
     log_commits,
     nfkc_stream_line,
     output_detail,
     output_lines,
+    package_list_entries,
     remove_unowned_run_outputs,
     scoped_ripgrep_matches,
     search_matches,
@@ -150,6 +151,13 @@ GIT_ENV = {
 }
 TOOLS = {}
 FILE_LOCK = threading_RLock()
+# What a folder reading took of each file, by root Task and path, so a file that has not changed is not read again: the
+# file's identity, links and size, its size, its SHA-256 and when it was read. A reading is reused only when the file's
+# last change was at least DIGEST_SETTLE_NS before that read began, so a write inside the clock's granularity is never
+# taken for an unchanged file. Roots are kept in the order they were last read, at most DIGEST_ROOTS of them.
+FILE_DIGESTS = {}
+DIGEST_SETTLE_NS = 2_000_000_000
+DIGEST_ROOTS = 8
 # The server's signals and orphans as its container's first process, and the tool leaders it holds from the reaper.
 FIRST_PROCESS = FirstProcess()
 # The container's cgroup v2 memory limit and use, read before a whole-file read.
@@ -162,6 +170,8 @@ WHOLE_READ_COPIES = 5
 REQUEST_ID_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 # The folder that holds a folder per root Task, the Task folder its Tasks work in.
 TASK_FOLDERS = ".tapestry-work"
+# The folder beside the Task folders that holds staged and displaced clone trees on the same mount.
+CLONE_STAGE_FOLDERS = ".tapestry-clones"
 # The bytes read at a time when a file or a finished output is copied or checked on disk.
 COPY_BLOCK_BYTES = 1024 * 1024
 LOGGER = logging_getLogger("tapestry.workspace.server")
@@ -282,8 +292,69 @@ def nearest_existing_directory(candidate: Path, workspace: Path) -> Path:
     return current
 
 
+def link_outside_catalog(candidate: Path, workspace: Path, ancestors: tuple) -> bool:
+    """Whether a symbolic link names nothing the folder's catalogue can hold.
+
+    A link that does not resolve, resolves outside the Task folder, or resolves to a directory the walk is already inside
+    is not a file of the folder: its target is read, if at all, where it lives. A walk passes over it, since refusing it
+    would refuse every reading of the folder for as long as the link stays (an installed environment's interpreter link
+    does this), while a path a caller names that leaves the folder is still refused."""
+    try:
+        target = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return True
+    return not target.is_relative_to(workspace) or target in ancestors
+
+
+def identity_stamp(identity: dict, size: int) -> tuple:
+    """One state of a file as a small comparable value: its identity, the links that resolve its name, and its size."""
+    links = tuple(tuple(sorted(link.items())) for link in identity.get("links", []))
+    stamp = (
+        identity.get("device"),
+        identity.get("inode"),
+        identity.get("mode"),
+        identity.get("mtime_ns"),
+        identity.get("ctime_ns"),
+        size,
+        links,
+    )
+    return stamp
+
+
+def catalog_digest(candidate: Path, identity: dict, held: tuple) -> tuple:
+    """A file's (stamp, size, SHA-256, read time): the reading `held` when the file is in the state it was read in and had
+    last changed DIGEST_SETTLE_NS before that read began, else a read of the file now."""
+    stamp = identity_stamp(identity, candidate.stat().st_size)
+    settled = max(identity.get("mtime_ns", 0), identity.get("ctime_ns", 0)) + DIGEST_SETTLE_NS
+    if held and held[0] == stamp and held[3] >= settled:
+        return held
+    read_at = time_time_ns()
+    digest = hashlib_sha256()
+    size = 0
+    with candidate.open("rb") as stream:
+        opened = os_fstat(stream.fileno())
+        if (opened.st_dev, opened.st_ino) != (identity.get("device"), identity.get("inode")):
+            raise ToolError("Input file changed while opening", code="input_catalog_changed", status=409)
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+    return (stamp, size, digest.digest(), read_at)
+
+
+def remember_digests(root_task_id: str, seen: dict, whole: bool) -> None:
+    """Keep what a finished folder reading took: all of the root's files for a whole-folder reading, which replaces the
+    root's memory, or the named files added to it."""
+    remembered = FILE_DIGESTS.pop(root_task_id, {}) if not whole else {}
+    remembered.update(seen)
+    FILE_DIGESTS[root_task_id] = remembered
+    while len(FILE_DIGESTS) > DIGEST_ROOTS:
+        FILE_DIGESTS.pop(next(iter(FILE_DIGESTS)))
+
+
 def root_file_catalog(root_task_id: str, paths: list) -> dict:
-    """Observe complete original-input metadata, or selected current files, without retaining content."""
+    """Observe complete original-input metadata, or selected current files, without retaining content.
+
+    The caller holds FILE_LOCK. A file already read in the state it is in now is not read again (`catalog_digest`)."""
     workspace = request_working_context(root_task_id).get("directory")
     if not isinstance(workspace, Path):
         raise ValueError("Root catalogue has no Task directory")
@@ -316,6 +387,8 @@ def root_file_catalog(root_task_id: str, paths: list) -> dict:
             with os_scandir(directory) as entries:
                 children = sorted((Path(entry.path) for entry in entries), key=lambda entry: entry.name)
             for candidate in children:
+                if candidate.is_symlink() and link_outside_catalog(candidate, workspace, ancestors + (resolved,)):
+                    continue
                 if candidate.is_dir():
                     pending.append((candidate, ancestors + (resolved,)))
                 elif candidate.is_file():
@@ -324,22 +397,20 @@ def root_file_catalog(root_task_id: str, paths: list) -> dict:
                     raise ToolError(
                         "Input catalogue contains an unreadable file or special entry", code="input_catalog_invalid", status=422
                     )
+    held, seen = FILE_DIGESTS.get(root_task_id, {}), {}
     for candidate in sorted(candidates, key=lambda item: str(item.relative_to(workspace))):
         identity = file_change_identity(candidate, workspace)
-        digest = hashlib_sha256()
-        size = 0
-        with candidate.open("rb") as stream:
-            opened = os_fstat(stream.fileno())
-            if (opened.st_dev, opened.st_ino) != (identity.get("device"), identity.get("inode")):
-                raise ToolError("Input file changed while opening", code="input_catalog_changed", status=409)
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-                size += len(chunk)
-        if identity != file_change_identity(candidate, workspace) or candidate.stat().st_size != size:
+        relative = str(candidate.relative_to(workspace))
+        remembered = held.get(relative, ())
+        reading = catalog_digest(candidate, identity, remembered)
+        size = reading[1]
+        # A file read now is rechecked at once; one taken from memory was not read, and the recheck after the last read covers it.
+        if reading is not remembered and (
+            identity != file_change_identity(candidate, workspace) or candidate.stat().st_size != size
+        ):
             raise ToolError("Input file changed during its metadata read", code="input_catalog_changed", status=409)
-        files.append(
-            {"path": str(candidate.relative_to(workspace)), "bytes": size, "sha256": digest.hexdigest(), "identity": identity}
-        )
+        seen[relative] = reading
+        files.append({"path": relative, "bytes": size, "sha256": reading[2].hex(), "identity": identity})
     # Recheck every observed identity and missing path after the last hash, so a changing tree never establishes authority.
     for entry in files:
         if entry.get("identity") != file_change_identity(workspace / entry.get("path", ""), workspace):
@@ -352,6 +423,7 @@ def root_file_catalog(root_task_id: str, paths: list) -> dict:
         metadata = directory.stat()
         if identity != (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_ctime_ns):
             raise ToolError("Input directory changed during catalogue capture", code="input_catalog_changed", status=409)
+    remember_digests(root_task_id, seen, not paths)
     return {"root_task_id": root_task_id, "files": files, "missing": sorted(missing)}
 
 
@@ -409,6 +481,24 @@ def atomic_write(target, write) -> None:
         raise
 
 
+def cleanup_process(process, marker: str, terminated: bool, reaped: bool) -> None:
+    """Terminate and reap a tool invocation on unexpected supervision failure before releasing its leader."""
+    if not terminated:
+        try:
+            terminate_process_group(process, marker)
+        except Exception:
+            LOGGER.exception("failed to terminate tool invocation %s during supervision cleanup", process.pid)
+            try:
+                process.kill()
+            except OSError:
+                LOGGER.exception("failed to kill tool invocation leader %s during supervision cleanup", process.pid)
+    if not reaped:
+        try:
+            process.wait()
+        except OSError:
+            LOGGER.exception("failed to reap tool invocation %s during supervision cleanup", process.pid)
+
+
 def internal_run_process(
     command,
     *,
@@ -417,6 +507,7 @@ def internal_run_process(
     environment=DEFAULT_ARGUMENT_DICT,
     inherited_descriptors: tuple = (),
     stdout_parser=None,
+    stdout_stream_parser=None,
     parsed_exit_codes: tuple = (0,),
 ):
     """Run one process until it ends or stalls and return a structured camelCase result with its output.
@@ -425,7 +516,8 @@ def internal_run_process(
     Each output in the result is its text when one of the caller's read parts holds it, else the reference of the
     output kept for the caller (`run_output`), so no output is held whole. With `stdout_parser`, a run that ended with
     one of `parsed_exit_codes` has its stdout read from disk a line at a time by the parser (`output_lines`), and the
-    parser's value is the result's stdout; any other run's stdout is answered as an output is.
+    parser's value is the result's stdout; with `stdout_stream_parser`, the parser receives the binary output stream
+    directly for bounded chunked decoding; any other run's stdout is answered as an output is.
     A watchdog ends a process that has stopped making progress: every PROCESS_WATCHDOG_SECONDS it reads the invocation's
     CPU time and output sizes, a check that sees either move resets the count, and at STALL_CHECKS checks in a row in
     which neither moved the invocation is ended and the result is `stalled`. A process that keeps working runs
@@ -438,6 +530,7 @@ def internal_run_process(
         environment = DEFAULT_ARGUMENT_DICT.copy()
     started = time_monotonic()
     marker = uuid4().hex
+    working_directory = cwd or current_workspace()
     process_environment = {
         **(environment or os_environ),
         INVOCATION_MARKER_VARIABLE: marker,
@@ -447,8 +540,8 @@ def internal_run_process(
             functools_partial(
                 subprocess_Popen,
                 # The run-command tool executes the caller's shell command line inside the sandbox by design.
-                program_command(command, shell, process_environment),
-                cwd=cwd or current_workspace(),
+                program_command(command, shell, process_environment, working_directory),
+                cwd=working_directory,
                 env=process_environment,
                 stdout=stdout_file,
                 stderr=stderr_file,
@@ -457,6 +550,8 @@ def internal_run_process(
             )
         )
         outputs = (stdout_file, stderr_file)
+        terminated = False
+        reaped = False
         try:
             activity = invocation_activity(process, marker, outputs)
             next_check = time_monotonic() + PROCESS_WATCHDOG_SECONDS
@@ -480,16 +575,26 @@ def internal_run_process(
                     PROCESS_WATCHDOG_SECONDS,
                 )
             terminate_process_group(process, marker)
+            terminated = True
             return_code = process.wait()
+            reaped = True
         finally:
-            FIRST_PROCESS.release(process)
+            try:
+                cleanup_process(process, marker, terminated, reaped)
+            finally:
+                FIRST_PROCESS.release(process)
         if stalled:
             return_code = -1
         texts = {}
         for stream, output in zip(RUN_OUTPUT_STREAMS, outputs):
             output.seek(0)
-            if stream == "stdout" and stdout_parser is not None and not stalled and return_code in parsed_exit_codes:
-                texts[stream] = stdout_parser(output_lines(output))
+            if stream == "stdout" and not stalled and return_code in parsed_exit_codes:
+                if stdout_stream_parser is not None:
+                    texts[stream] = stdout_stream_parser(output)
+                elif stdout_parser is not None:
+                    texts[stream] = stdout_parser(output_lines(output))
+                else:
+                    texts[stream] = run_output(output, stream, return_code)
             else:
                 texts[stream] = run_output(output, stream, return_code)
         computed_return_value = {
@@ -1074,12 +1179,17 @@ def file_list(path: str = ".", depth: int = WHOLE_TREE_DEPTH, max_results: int =
 
 @tool
 def file_search(pattern: str, path: str = ".", max_results: int = 0):
-    """Search files with ripgrep and return structured matches: every match, or the caller's positive `max_results`."""
+    """Search text files with ripgrep, including hidden and ignored files (excluding `.git` metadata directories unless
+    searched directly), and return structured matches: every match, or the caller's positive `max_results`."""
     target = resolve_path(path)
     max_results = max(0, int(max_results))
     parser_limit = max_results + 1 if max_results else 0
+    command = ["rg", "--json", "--hidden", "--no-ignore"]
+    if ".git" not in target.relative_to(current_workspace()).parts:
+        command.extend(["--glob", "!**/.git/**"])
+    command.extend(["-e", pattern, "--", str(target)])
     result = internal_run_process(
-        ["rg", "--json", "-e", pattern, "--", str(target)],
+        command,
         stdout_parser=functools_partial(search_matches, max_results=parser_limit, base=current_workspace()),
         parsed_exit_codes=(0, 1),
     )
@@ -1109,7 +1219,7 @@ def file_search_scoped(repository_root: str, symbol: str, max_results: int = 0):
     if not root.is_dir():
         raise ToolError("Scoped Python repository root is missing", code="path_missing", status=404)
     canonical_symbol = unicodedata_normalize("NFKC", symbol)
-    base_rg = ["rg", "--json", "--hidden", "--glob", "*.py", "--glob", "!**/.git/**"]
+    base_rg = ["rg", "--json", "--hidden", "--no-ignore", "--glob", "*.py", "--glob", "!**/.git/**"]
     parser = functools_partial(scoped_matches, root=root)
     result = internal_run_process(
         [*base_rg, "--fixed-strings", "-e", canonical_symbol, "--", str(root)], stdout_parser=parser, parsed_exit_codes=(0, 1)
@@ -1190,11 +1300,31 @@ def pip_uninstall(packages: list):
     return computed_return_value
 
 
+def parse_pip_list(output) -> list:
+    """Stream-decode `pip list --format=json` bounded by one Workspace answer and container memory."""
+    size = os_fstat(output.fileno()).st_size
+    if size > PAYLOAD_LIMIT_BYTES or not whole_read_fits(size):
+        raise ToolError(
+            "Package list output cannot fit in one Workspace message",
+            code="response_too_large",
+            status=413,
+        )
+    try:
+        entries = package_list_entries(output, PAYLOAD_LIMIT_BYTES)
+    except OverflowError as err:
+        raise ToolError(
+            "Package list output cannot fit in one Workspace message",
+            code="response_too_large",
+            status=413,
+        ) from err
+    return entries
+
+
 @tool
 def pip_list():
     """List installed packages."""
     result = require_process_success(
-        internal_run_process(["pip", "list", "--format=json"], stdout_parser=json_document),
+        internal_run_process(["pip", "list", "--format=json"], stdout_stream_parser=parse_pip_list),
         "pip list",
     )
     computed_return_value = result.get("stdout", [])
@@ -1262,6 +1392,54 @@ def git_init(branch: str = "main"):
     return output
 
 
+def remove_clone_tree(tree: Path) -> str:
+    """Remove a staged or displaced clone tree, returning the first OSError type name if anything remains."""
+    first_error = ""
+    if tree.is_symlink() or not tree.is_dir():
+        try:
+            tree.unlink(missing_ok=True)
+        except OSError as err:
+            first_error = type(err).__name__
+        return first_error
+    try:
+        entries = list(tree.iterdir())
+    except OSError as err:
+        return type(err).__name__
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                entry.unlink(missing_ok=True)
+            else:
+                shutil_rmtree(entry)
+        except OSError as err:
+            if not first_error:
+                first_error = type(err).__name__
+    if not first_error:
+        try:
+            tree.rmdir()
+        except OSError as err:
+            first_error = type(err).__name__
+    return first_error
+
+
+def remove_displaced_clones(workspace: Path, logger) -> None:
+    """Remove staged or displaced clone trees left by earlier runs under `workspace`."""
+    folder = workspace / CLONE_STAGE_FOLDERS
+    if folder.is_symlink() or folder.exists() and folder.resolve() != folder:
+        logger.warning("clone staging folder %s is a link; it is left as it is", folder)
+        return
+    if not folder.is_dir():
+        return
+    removed = 0
+    for child in list(folder.iterdir()):
+        error = remove_clone_tree(child)
+        if error:
+            logger.warning("displaced clone tree %s could not be removed at startup: %s", child.name, error)
+        else:
+            removed += 1
+    logger.info("%s staged or displaced clone trees of earlier runs were removed", removed)
+
+
 @tool
 def git_clone(repo_url: str, branch: str = "main"):
     """Stage a clone before replacing the workspace when egress is enabled."""
@@ -1269,17 +1447,19 @@ def git_clone(repo_url: str, branch: str = "main"):
     validate_git_atom(repo_url, "repository URL")
     validate_git_atom(branch, "branch")
     workspace = current_workspace()
-    staging = workspace / f".tapestry-clone-{uuid4().hex}"
-    displaced = workspace / f".tapestry-clone-displaced-{uuid4().hex}"
+    clone_root = WORKSPACE / CLONE_STAGE_FOLDERS
+    staging = clone_root / f"staging-{uuid4().hex}"
+    displaced = clone_root / f"displaced-{uuid4().hex}"
     placed = []
     with FILE_LOCK:
+        clone_root.mkdir(parents=True, exist_ok=True)
+        if clone_root.resolve() != clone_root:
+            raise ToolError("Clone staging folder is a link", code="path_escape", status=400)
         try:
             result = run_git(["clone", "--branch", branch, "--", repo_url, str(staging)])
             require_process_success(result, "git clone")
             displaced.mkdir(parents=False, exist_ok=False)
             for item in list(workspace.iterdir()):
-                if item in (staging, displaced):
-                    continue
                 item.rename(displaced / item.name)
             for item in list(staging.iterdir()):
                 destination = workspace / item.name
@@ -1298,13 +1478,21 @@ def git_clone(repo_url: str, branch: str = "main"):
                 displaced.rmdir()
             shutil_rmtree(staging, ignore_errors=True)
             raise
-        for prior in list(displaced.iterdir()):
-            if prior.is_symlink() or not prior.is_dir():
-                prior.unlink()
-            else:
-                shutil_rmtree(prior)
-        displaced.rmdir()
-    return {"repository": repo_url, "branch": branch, "cloned": True}
+        cleanup_error = remove_clone_tree(displaced)
+        for leftover in list(clone_root.iterdir()):
+            if leftover != displaced and leftover.name.startswith("displaced-"):
+                remove_clone_tree(leftover)
+    reply: dict = {"repository": repo_url, "branch": branch, "cloned": True}
+    if cleanup_error:
+        LOGGER.warning(
+            "git_clone installed %s (%s) while displaced tree %s remains pending cleanup: %s",
+            repo_url,
+            branch,
+            displaced.name,
+            cleanup_error,
+        )
+        reply["displacedCleanupPending"] = True
+    return reply
 
 
 @tool
@@ -1913,12 +2101,17 @@ def configure(args):
     for name in ("max_concurrent_requests", "process_watchdog_seconds"):
         if getattr(args, name) < 1:
             raise ValueError(f"{name} must be positive")
-    if args.request_read_watchdog_seconds <= 0:
-        raise ValueError("request_read_watchdog_seconds must be positive")
+    if (
+        not math_isfinite(args.request_read_watchdog_seconds)
+        or args.request_read_watchdog_seconds <= 0
+        or args.request_read_watchdog_seconds > threading_TIMEOUT_MAX
+    ):
+        raise ValueError("request_read_watchdog_seconds must be a finite positive interval within platform timeout bounds")
     WORKSPACE = args.workspace.resolve()
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     remove_unowned_run_outputs(WORKSPACE, TASK_FOLDERS, LOGGER)
     remove_unfinished_writes(WORKSPACE, LOGGER)
+    remove_displaced_clones(WORKSPACE, LOGGER)
     EGRESS_POLICY = args.egress_policy
     EGRESS_ENFORCEMENT = args.egress_enforcement
     PROCESS_WATCHDOG_SECONDS = args.process_watchdog_seconds

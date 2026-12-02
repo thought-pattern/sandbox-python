@@ -24,7 +24,7 @@ const DETAIL = `
 <section class="panel"><h2>Recent Activity</h2><p class="subtle">Five-second samples for ten minutes; gaps stay visible; counters reset when the component restarts.</p>
   <div class="charts">
     <div><h3>Items Waiting</h3><div class="chart-peak"></div><svg id="std-queue-chart" viewBox="0 0 600 150" role="img" aria-label="Items waiting over time"></svg><div class="chart-axis"></div></div>
-    <div><h3>Items Finished per Second</h3><div class="chart-peak"></div><svg id="std-finished-chart" viewBox="0 0 600 150" role="img" aria-label="Items finished per second"></svg><div class="chart-axis"></div></div>
+    <div><h3>Items Finished per Hour</h3><div class="chart-peak"></div><svg id="std-finished-chart" viewBox="0 0 600 150" role="img" aria-label="Items finished per hour"></svg><div class="chart-axis"></div></div>
   </div>
 </section>
 <section class="tables">
@@ -134,8 +134,9 @@ export function table(id, values, columns, empty) {
   }
 }
 
-// A line chart of one sample field, or of its rate per second; samples further apart than GAP_SECONDS break the line.
-export function chart(id, samples, field, rate = false) {
+// A line chart of one sample field, or of its rate over `rate` seconds (1 for per second, 3600 for per hour); samples further
+// apart than GAP_SECONDS break the line.
+export function chart(id, samples, field, rate = 0) {
   const svg = byId(id);
   if (!svg) return;
   svg.replaceChildren();
@@ -143,7 +144,7 @@ export function chart(id, samples, field, rate = false) {
     if (!rate) return { x: sample.elapsed_seconds, y: sample[field] };
     const prior = samples[index - 1];
     const interval = prior ? sample.elapsed_seconds - prior.elapsed_seconds : 0;
-    return { x: sample.elapsed_seconds, y: interval > 0 && interval <= GAP_SECONDS ? (sample[field] - prior[field]) / interval : null };
+    return { x: sample.elapsed_seconds, y: interval > 0 && interval <= GAP_SECONDS ? ((sample[field] - prior[field]) / interval) * rate : null };
   });
   const valid = points.filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
   const label = svg.previousElementSibling;
@@ -267,7 +268,7 @@ export function renderStandard(component, snapshot) {
   ]);
   const history = snapshot.history || [];
   chart("std-queue-chart", history, "queue_depth");
-  chart("std-finished-chart", history, "finished", true);
+  chart("std-finished-chart", history, "finished", 3600);
   const queue = snapshot.queue || [];
   text(
     "std-queue-note",

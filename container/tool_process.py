@@ -31,7 +31,7 @@ def invocation_process_ids(root_pid, marker):
         no_processes = set()
         return no_processes
     marker_entry = f"{INVOCATION_MARKER_VARIABLE}={marker}".encode("utf-8")
-    parents = {}
+    children = {}
     marked = set()
     for entry in proc.iterdir():
         if not entry.name.isdigit():
@@ -39,7 +39,8 @@ def invocation_process_ids(root_pid, marker):
         pid = int(entry.name)
         try:
             stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-            parents[pid] = int(stat[stat.rindex(")") + 2 :].split()[1])
+            parent = int(stat[stat.rindex(")") + 2 :].split()[1])
+            children.setdefault(parent, []).append(pid)
             if marker_entry in (entry / "environ").read_bytes().split(b"\0"):
                 marked.add(pid)
         except (OSError, ValueError, IndexError):
@@ -48,8 +49,8 @@ def invocation_process_ids(root_pid, marker):
     frontier = [root_pid]
     while frontier:
         current = frontier.pop()
-        for pid, parent in parents.items():
-            if parent == current and pid not in descendants:
+        for pid in children.get(current, ()):
+            if pid not in descendants:
                 descendants.add(pid)
                 frontier.append(pid)
     invocation_ids = (descendants | marked | {root_pid}) - {os_getpid()}

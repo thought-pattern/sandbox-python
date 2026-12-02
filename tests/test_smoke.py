@@ -18,8 +18,10 @@ from zipfile import ZipFile
 
 from pytest import fixture, raises
 from server import (
+    EGRESS_ENFORCEMENT,
     EGRESS_POLICY,
     GIT_ENV,
+    IMAGE,
     PROCESS_WATCHDOG_SECONDS,
     WORKSPACE,
     HealthHTTPServer,
@@ -87,7 +89,9 @@ def direct_tools_fixture(tmp_path, monkeypatch):
     configured_defaults = {
         "WORKSPACE": WORKSPACE,
         "EGRESS_POLICY": EGRESS_POLICY,
+        "EGRESS_ENFORCEMENT": EGRESS_ENFORCEMENT,
         "PROCESS_WATCHDOG_SECONDS": PROCESS_WATCHDOG_SECONDS,
+        "IMAGE": IMAGE,
     }
     for name, value in configured_defaults.items():
         monkeypatch.setattr(f"server.{name}", value)
