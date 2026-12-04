@@ -81,6 +81,7 @@ from envelope import (
     encode_envelope,
 )
 from first_process import FirstProcess, hold_signals, program_command
+from git_tools import compute_sandbox_working_tree_digest, uncommitted_and_untracked_diff
 from grpc import StatusCode, server as grpc_server
 from health import HealthHTTPServer, WorkspaceHealth
 from part_write import PART_WRITE_FOLDERS, PartWriteRefusal, remove_unfinished_writes, write_part
@@ -1307,30 +1308,58 @@ def git_clone(repo_url: str, branch: str = "main"):
 
 
 @tool
-def git_status():
+def git_status(path: str = "."):
     """Return the current repository branch and changes."""
+    target = resolve_path(path)
     branch = require_process_success(
-        run_git(["branch", "--show-current"], text_lines),
+        run_git(["-C", str(target), "branch", "--show-current"], text_lines),
         "git branch",
     )
     status = require_process_success(
-        run_git(["status", "--porcelain"], text_lines),
+        run_git(["-C", str(target), "status", "--porcelain"], text_lines),
         "git status",
     )
+    head = run_git(["-C", str(target), "rev-parse", "--verify", "HEAD"], text_lines)
+    head_lines = head.get("stdout", []) if head.get("ok", False) else []
     computed_return_value = {
         "branch": "".join(branch.get("stdout", [])[:1]),
+        "head_sha": "".join(head_lines[:1]),
         "changes": status.get("stdout", []),
     }
     return computed_return_value
 
 
 @tool
-def git_diff(staged: bool = False):
-    """Return the whole repository diff."""
-    command = ["git", "diff", "--staged"] if staged else ["git", "diff"]
-    result = require_process_success(run_git(command[1:]), "git diff")
+def git_diff(staged: bool = False, path: str = ".", base_ref: str = "", head_ref: str = "", include_untracked: bool = False):
+    """Return the whole repository diff, a commit-range diff, or uncommitted tracked and untracked changes."""
+    target = resolve_path(path)
+    if base_ref or head_ref:
+        validate_git_atom(base_ref, "base_ref")
+        validate_git_atom(head_ref, "head_ref")
+        result = require_process_success(run_git(["-C", str(target), "diff", f"{base_ref}..{head_ref}"]), "git diff")
+        range_return = {"diff": result.get("stdout", "")}
+        return range_return
+    if include_untracked and not staged:
+        try:
+            untracked_diff = uncommitted_and_untracked_diff(target)
+        except ValueError as err:
+            raise ToolError(str(err), code="process_failed", status=400) from err
+        return untracked_diff
+    args = ["-C", str(target), "diff", "--staged"] if staged else ["-C", str(target), "diff"]
+    result = require_process_success(run_git(args), "git diff")
     computed_return_value = {"diff": result.get("stdout", "")}
     return computed_return_value
+
+
+@tool
+def git_working_tree_digest(path: str = "."):
+    """Return `HEAD` and the deterministic SHA-256 digest of all tracked and untracked files in the clone."""
+    target = resolve_path(path)
+    try:
+        summary = compute_sandbox_working_tree_digest(target)
+    except ValueError as err:
+        raise ToolError(str(err), code="process_failed", status=400) from err
+    return summary
 
 
 @tool
@@ -1365,9 +1394,10 @@ def git_push(remote: str = "origin", branch: str = ""):
 
 
 @tool
-def git_log(limit: int = 0):
+def git_log(limit: int = 0, path: str = "."):
     """Return the repository's Git commits, newest first, as structured commit records: every commit, or the caller's
     positive `limit` of the most recent."""
+    target = resolve_path(path)
     try:
         requested_limit = int(limit)
     except (TypeError, ValueError) as err:
@@ -1375,7 +1405,7 @@ def git_log(limit: int = 0):
     if requested_limit < 0:
         raise ToolError("limit must be 0 for every commit or a positive count", code="bad_arguments", status=400)
     count = [f"--max-count={requested_limit + 1}"] if requested_limit else []
-    result = run_git(["log", *count, "--format=%H%x00%h%x00%aI%x00%s"], log_commits)
+    result = run_git(["-C", str(target), "log", *count, "--format=%H%x00%h%x00%aI%x00%s"], log_commits)
     require_process_success(result, "git log")
     listed = result.get("stdout", [])
     truncated = bool(requested_limit) and len(listed) > requested_limit
