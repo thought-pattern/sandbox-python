@@ -78,6 +78,7 @@ def test_main_maps_each_container_policy_to_its_firewall(monkeypatch, tmp_path):
         lambda allow_web=False: calls.append(("firewall", allow_web)),
     )
     monkeypatch.setattr("entrypoint.drop_privileges", lambda: calls.append(("drop",)))
+    monkeypatch.setattr("entrypoint.start_virtual_display", lambda: calls.append(("display",)))
     monkeypatch.setattr("entrypoint.protect_key_directory", lambda arguments: calls.append(("key_boundary",)))
     monkeypatch.setattr(
         "entrypoint.os_execv",
@@ -97,6 +98,7 @@ def test_main_maps_each_container_policy_to_its_firewall(monkeypatch, tmp_path):
                 *firewall,
                 ("key_boundary",),
                 ("drop",),
+                ("display",),
                 ("exec", ["--egress-policy", policy, "--auth-token-fd", str(descriptor)]),
             ]
             assert read(descriptor, 64) == b"k" * 32 + b"\n"
@@ -107,6 +109,7 @@ def test_main_maps_each_container_policy_to_its_firewall(monkeypatch, tmp_path):
 def test_deployment_passes_its_key_by_descriptor_and_retires_bootstrap_file(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr("entrypoint.verify_deployment_identity", lambda: calls.append(("verified",)))
+    monkeypatch.setattr("entrypoint.start_virtual_display", lambda: calls.append(("display",)))
     monkeypatch.setattr("entrypoint.os_execv", lambda path, arguments: calls.append(("exec", arguments[2:])))
     monkeypatch.setitem(environ, KEY_BOOTSTRAP_VARIABLE, "b" * 32)
     bootstrap_directory = tmp_path / "bootstrap"
