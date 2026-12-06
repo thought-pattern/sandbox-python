@@ -1504,7 +1504,7 @@ def git_status(path: str = "."):
         "git branch",
     )
     status = require_process_success(
-        run_git(["-C", str(target), "status", "--porcelain"], text_lines),
+        run_git(["-C", str(target), "--no-optional-locks", "status", "--porcelain"], text_lines),
         "git status",
     )
     head = run_git(["-C", str(target), "rev-parse", "--verify", "HEAD"], text_lines)

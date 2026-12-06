@@ -11,8 +11,9 @@ from subprocess import run as subprocess_run
 
 
 def run_repo_git(repo_dir: Path, args: list) -> tuple:
-    """Run a local read-only `git` command in `repo_dir` without interactive prompts."""
+    """Run a local read-only `git` command in `repo_dir` without interactive prompts or optional index locks."""
     env = dict(environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["LC_ALL"] = "C.UTF-8"
     completed = subprocess_run(
@@ -56,7 +57,7 @@ def compute_sandbox_working_tree_digest(repo_dir: Path) -> dict:
             sub_head = sub_out.decode("utf-8", errors="replace").strip() if sub_code == 0 else ""
             entries.append({"path": rel_text, "kind": "gitlink", "mode": "160000", "sha256": sub_head})
 
-    st_code, st_bytes, st_err = run_repo_git(resolved, ["status", "--porcelain=v1", "-uall"])
+    st_code, st_bytes, st_err = run_repo_git(resolved, ["--no-optional-locks", "status", "--porcelain=v1", "-uall"])
     if st_code != 0:
         raise ValueError(f"git status failed: {st_err}")
     status_lines = [line for line in st_bytes.decode("utf-8", errors="replace").splitlines() if line.strip()]
