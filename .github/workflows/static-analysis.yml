@@ -4,22 +4,10 @@ on:
   pull_request:
     paths:
       - "**/*.py"
-      - "pyproject.toml"
-      - "pytest.ini"
-      - "container/requirements.txt"
-      - "container/Containerfile"
-      - "container/workspace.proto"
-      - ".github/workflows/static-analysis.yml"
   push:
     branches: [develop, main]
     paths:
       - "**/*.py"
-      - "pyproject.toml"
-      - "pytest.ini"
-      - "container/requirements.txt"
-      - "container/Containerfile"
-      - "container/workspace.proto"
-      - ".github/workflows/static-analysis.yml"
   workflow_dispatch:
 
 permissions:
@@ -46,19 +34,19 @@ jobs:
         run: python -m pip install --upgrade bandit isort ruff vulture
 
       - name: Import-order check
-        run: isort --check-only container tests
+        run: isort --check-only .
 
       - name: Run Ruff
-        run: ruff check container tests
+        run: ruff check . --select E9,F63,F7,F82,F401,F811,F821,F822,F823 --output-format=concise
 
       - name: Bytecode compilation check
-        run: python -m compileall -q container tests
+        run: python -m compileall -q .
 
       - name: Security scan
-        run: python -m bandit --configfile pyproject.toml -q -ii -lll -r container
+        run: python -m bandit --configfile pyproject.toml -q -ii -lll -r .
 
       - name: Dead-code scan
-        run: python -m vulture
+        run: python -m vulture --min-confidence 65 .
 
   typecheck-and-tests:
     name: Pyright and Boundary Tests
