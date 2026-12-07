@@ -1219,7 +1219,7 @@ def file_search_scoped(repository_root: str, symbol: str, max_results: int = 0):
     if not root.is_dir():
         raise ToolError("Scoped Python repository root is missing", code="path_missing", status=404)
     canonical_symbol = unicodedata_normalize("NFKC", symbol)
-    base_rg = ["rg", "--json", "--hidden", "--no-ignore", "--glob", "*.py", "--glob", "!**/.git/**"]
+    base_rg = ["rg", "--json", "--max-count", "1", "--hidden", "--no-ignore", "--glob", "*.py", "--glob", "!**/.git/**"]
     parser = functools_partial(scoped_matches, root=root)
     result = internal_run_process(
         [*base_rg, "--fixed-strings", "-e", canonical_symbol, "--", str(root)], stdout_parser=parser, parsed_exit_codes=(0, 1)

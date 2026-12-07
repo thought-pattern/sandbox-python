@@ -305,6 +305,7 @@ def remove_unowned_run_outputs(workspace: Path, task_folders: str, logger) -> No
 def scoped_ripgrep_matches(lines, root: Path) -> list:
     """Distinct canonical Python-source paths beneath `root` from ripgrep JSON lines, sorted by path."""
     matches_by_path = {}
+    seen_raw = set()
     for line in lines:
         data = json_loads(line) if line.strip() else {}
         if data.get("type", "") != "match":
@@ -312,6 +313,9 @@ def scoped_ripgrep_matches(lines, root: Path) -> list:
         raw_relative = ripgrep_relative_path(data.get("data", {}).get("path", {}), root)
         if not raw_relative or raw_relative == ".":
             raise ValueError("Scoped Python search escaped its repository root")
+        if raw_relative in seen_raw:
+            continue
+        seen_raw.add(raw_relative)
         selected = (root / decode_path_text(raw_relative)).resolve()
         if not selected.is_relative_to(root):
             raise ValueError("Scoped Python search escaped its repository root")
@@ -328,7 +332,14 @@ def scoped_ripgrep_matches(lines, root: Path) -> list:
 def nfkc_stream_line(opened, canonical_symbol: str) -> int:
     """First 1-based line number in binary `opened` whose UTF-8 NFKC text contains `canonical_symbol`, or 0."""
     matched_line = 0
+    symbol_is_ascii = canonical_symbol.isascii()
+    symbol_bytes = canonical_symbol.encode("ascii") if symbol_is_ascii else b""
     for line_number, raw_line in enumerate(opened, start=1):
+        if raw_line.isascii():
+            if symbol_is_ascii and symbol_bytes in raw_line:
+                matched_line = line_number
+                break
+            continue
         try:
             decoded = raw_line.decode("utf-8")
         except UnicodeDecodeError:
