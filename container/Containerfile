@@ -1,6 +1,6 @@
 # Build context: this directory. The image takes every file from it and nothing from any other repository:
 #   docker build -t python-sandbox:latest -f container/Containerfile container
-FROM docker.io/library/python:3.12-slim-bookworm
+FROM docker.io/library/python:3.13-slim-bookworm
 
 RUN apt-get update && apt-get install -y \
     git \
