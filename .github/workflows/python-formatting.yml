@@ -4,14 +4,10 @@ on:
   pull_request:
     paths:
       - "**/*.py"
-      - "pyproject.toml"
-      - ".github/workflows/python-formatting.yml"
   push:
     branches: [develop, main]
     paths:
       - "**/*.py"
-      - "pyproject.toml"
-      - ".github/workflows/python-formatting.yml"
   workflow_dispatch:
 
 permissions:
@@ -48,15 +44,15 @@ jobs:
         run: |
           git fetch -q
           git checkout "$BRANCH" --progress
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "Thought Pattern AI"
+          git config user.email "hello@thoughtpattern.ai"
           git pull --ff-only
 
       - name: Run code formatters
         run: |
-          isort container tests
-          ruff check --fix --exit-zero container tests
-          black -l 132 -t py311 container tests
+          isort .
+          ruff check --fix --exit-zero .
+          black -l 132 -t py311 .
 
       - name: Check for changes
         id: git-check
