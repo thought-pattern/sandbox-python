@@ -131,6 +131,20 @@ th,
   margin-top: 18px;
 }
 
+.page-group {
+  margin-top: 40px;
+}
+
+.page-group > .group-title {
+  margin: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--tp-line-strong);
+  color: var(--tp-ink);
+  font: 400 .85rem/1.4 var(--tp-mono);
+  letter-spacing: .18em;
+  text-transform: uppercase;
+}
+
 .panel dl {
   margin: 0;
   display: grid;
@@ -152,7 +166,7 @@ th,
 
 .charts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
 }
 

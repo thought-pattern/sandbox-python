@@ -16,6 +16,7 @@ image, tool server, lifecycle manager, and verification suite.
   names a fresh root for each run.
 - The entrypoint drops permanently to the non-root `sandbox` user before the
   gRPC server or any tool code starts.
+- The image carries Tcl/Tk and a virtual display, so a Task's Tk program opens its windows with no screen attached: after the privilege drop the entrypoint starts `Xvfb` as the `sandbox` user on display `:99` (one 1280x800 screen, local socket only, never on the network), and every tool process inherits `DISPLAY=:99`. Nothing is shown to anyone and nothing is exposed. An image without `Xvfb`, or a display that does not come up, leaves `DISPLAY` unset and the Workspace serves as before.
 - CPU, memory, tool concurrency, process trees, and process count
   are bounded, and a watchdog ends a tool process that stalls. The container engine (`docker` or
   `podman`, `sandbox.container_engine`) applies a capability drop and

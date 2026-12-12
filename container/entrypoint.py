@@ -27,6 +27,7 @@ from sys import argv as sys_argv, executable as sys_executable
 from tempfile import mkdtemp as tempfile_mkdtemp
 
 from first_process import hold_signals
+from virtual_display import start_virtual_display
 
 SERVER = Path(__file__).with_name("server.py")
 COMMAND_LINE_ARGUMENTS = []
@@ -245,6 +246,7 @@ def main(argv=COMMAND_LINE_ARGUMENTS):
         arguments = pass_key_descriptor(arguments)
         bootstrap_path.unlink()
         bootstrap_path.parent.rmdir()
+        start_virtual_display()
         os_execv(sys_executable, [sys_executable, str(SERVER), *arguments])
         return False
     if policy.egress_policy == "deny":
@@ -254,6 +256,7 @@ def main(argv=COMMAND_LINE_ARGUMENTS):
     protect_key_directory(arguments)
     arguments = pass_key_descriptor(arguments)
     drop_privileges()
+    start_virtual_display()
     os_execv(sys_executable, [sys_executable, str(SERVER), *arguments])
     return False
 
@@ -262,9 +265,9 @@ if __name__ == "__main__":
     # The entrypoint is the container's first process and execs the server in its place. A stop signal that arrives
     # before the server reads its signals stays pending for it instead of being dropped, as a first process drops a
     # signal it has no handler for (first_process.py).
-    hold_signals()
     try:
+        hold_signals()
         main()
-    except RuntimeError as err:
+    except (RuntimeError, OSError) as err:
         # A start the entrypoint refuses ends with its reason on one line and exit status 1, not a traceback.
         raise SystemExit(f"Workspace entrypoint refused the start: {err}") from err

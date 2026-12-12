@@ -82,13 +82,13 @@ class ToolTurns:
         call waits; the key it returns is returned here once the slot is held."""
         with self.lock:
             immediate = bool(self.free and not self.waiting)
+            recorded = on_arrive(not immediate)
             if immediate:
                 self.free -= 1
                 turn = False
             else:
                 turn = Event()
                 self.waiting.append(turn)
-            recorded = on_arrive(not immediate)
         if turn is not False:
             turn.wait()
         return recorded
