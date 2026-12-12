@@ -166,8 +166,9 @@ CGROUP_MEMORY_CURRENT = "/sys/fs/cgroup/memory.current"
 # The copies of a file a whole read holds at once: its bytes, its decoded text, its MessagePack payload, its protobuf
 # message and gRPC's send buffer.
 WHOLE_READ_COPIES = 5
-# A request's identity: it names the request's reply and, for a run, the run's kept output.
-REQUEST_ID_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
+# A request's identity: it names the request's reply and, for a run, the run's kept output; 240 bytes accommodates
+# both 40-character SHA-1 and 64-character SHA-256 commit IDs while leaving headroom under the 255-byte filename limit.
+REQUEST_ID_PATTERN = r"[A-Za-z0-9._:-]{1,240}"
 # The folder that holds a folder per root Task, the Task folder its Tasks work in.
 TASK_FOLDERS = ".tapestry-work"
 # The folder beside the Task folders that holds staged and displaced clone trees on the same mount.
