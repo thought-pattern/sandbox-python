@@ -510,6 +510,7 @@ def internal_run_process(
     stdout_parser=None,
     stdout_stream_parser=None,
     parsed_exit_codes: tuple = (0,),
+    capture_output: bool = True,
 ):
     """Run one process until it ends or stalls and return a structured camelCase result with its output.
 
@@ -589,7 +590,9 @@ def internal_run_process(
         texts = {}
         for stream, output in zip(RUN_OUTPUT_STREAMS, outputs):
             output.seek(0)
-            if stream == "stdout" and not stalled and return_code in parsed_exit_codes:
+            if not capture_output:
+                texts[stream] = output.read(PAYLOAD_LIMIT_BYTES).decode("utf-8", errors="replace")
+            elif stream == "stdout" and not stalled and return_code in parsed_exit_codes:
                 if stdout_stream_parser is not None:
                     texts[stream] = stdout_stream_parser(output)
                 elif stdout_parser is not None:
@@ -2129,6 +2132,31 @@ class JournalStreamFormatter(logging_Formatter):
         return f"<{self.priorities.get(record.levelno, 6)}>{super().format(record)}"
 
 
+def upgrade_pip() -> bool:
+    """Upgrade pip on startup when network egress is permitted, using the process watchdog and without failing start."""
+    if EGRESS_POLICY == "deny":
+        LOGGER.info("workspace_pip_upgrade skipped egress_policy=deny")
+        return False
+    try:
+        result = internal_run_process(
+            [sys_executable, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "pip"],
+            cwd=WORKSPACE,
+            capture_output=False,
+        )
+    except (OSError, RuntimeError) as err:
+        LOGGER.warning("workspace_pip_upgrade failed error=%s", type(err).__name__)
+        return False
+    if result.get("ok", False) and not result.get("stalled", False):
+        LOGGER.info("workspace_pip_upgrade completed duration_ms=%s", result.get("durationMs", 0))
+        return True
+    LOGGER.warning(
+        "workspace_pip_upgrade failed exit_code=%s stalled=%s",
+        result.get("exitCode", -1),
+        result.get("stalled", False),
+    )
+    return False
+
+
 def main(argv: list):
     # Before any thread exists, so every thread and tool process the server starts inherits the block (first_process).
     hold_signals()
@@ -2139,6 +2167,7 @@ def main(argv: list):
     args = parse_args(argv)
     auth_token = read_auth_token(args)
     configure(args)
+    upgrade_pip()
     owner = WorkspaceService(auth_token, args)
     # The container listens on every interface of its own network namespace so the published host port reaches it.
     server = HealthHTTPServer(("0.0.0.0", args.health_port), owner, args.request_read_watchdog_seconds)

@@ -20,7 +20,8 @@ RUN groupadd --gid 1000 sandbox \
     && useradd --uid 1000 --gid sandbox --create-home --shell /usr/sbin/nologin sandbox
 
 COPY requirements.txt /opt/tapestry/
-RUN pip install --no-cache-dir -r /opt/tapestry/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r /opt/tapestry/requirements.txt
 
 # The container is disposable, so there is no virtualenv. The system Python
 # stays root-owned, so pip run by the sandbox user falls back to a user install
