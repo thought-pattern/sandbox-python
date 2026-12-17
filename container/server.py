@@ -2140,7 +2140,7 @@ def upgrade_pip() -> bool:
     try:
         result = internal_run_process(
             [sys_executable, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "pip"],
-            cwd=WORKSPACE,
+            cwd=str(WORKSPACE),
             capture_output=False,
         )
     except (OSError, RuntimeError) as err:
