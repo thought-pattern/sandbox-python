@@ -534,6 +534,8 @@ def internal_run_process(
     marker = uuid4().hex
     working_directory = cwd or current_workspace()
     process_environment = {
+        # An import writes no bytecode file, so reading a module never changes the folder it was read from.
+        "PYTHONDONTWRITEBYTECODE": "1",
         **(environment or os_environ),
         INVOCATION_MARKER_VARIABLE: marker,
     }
@@ -2027,7 +2029,12 @@ class WorkspaceService(WorkspaceServiceServicer):
 def tool_failure(error: Exception) -> tuple:
     """Classify the owning tool's bounded failure without leaking paths, arguments or subprocess output."""
     if isinstance(error, FileNotFoundError):
-        failure = (404, "not_found", "Requested file or tool was not found")
+        failure = (
+            404,
+            "not_found",
+            "Requested file or tool was not found; a file path is resolved relative to the working directory, this Task's own "
+            "folder, and a path outside it cannot be reached by a file tool",
+        )
     elif isinstance(error, IsADirectoryError):
         failure = (400, "not_file", "Expected a file")
     elif isinstance(error, NotADirectoryError):

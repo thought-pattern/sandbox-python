@@ -1,7 +1,7 @@
 # Copyright 2025-2026 Thought Pattern AI, LLC
 # SPDX-License-Identifier: Apache-2.0
 
-"""PDC-DEVELOP batch 211: actual gRPC tools and subprocesses without a container runtime."""
+"""PDP-DEVELOP batch 211: actual gRPC tools and subprocesses without a container runtime."""
 
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
