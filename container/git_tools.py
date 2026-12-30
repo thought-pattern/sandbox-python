@@ -5,13 +5,102 @@
 
 from hashlib import sha256
 from json import dumps as json_dumps
-from os import environ, readlink
+from os import environ, listdir, readlink, scandir
 from pathlib import Path
 from subprocess import run as subprocess_run
 
 
+def revalidate_directory(directory: Path) -> bool:
+    """List one directory's entries so bind-mount VFS caches revalidate replaced child dentries."""
+    try:
+        listdir(directory)
+    except OSError:
+        return False
+    return True
+
+
+def touch_directory_tree(root: Path) -> bool:
+    """Walk `root` without following symlinks so bind-mount VFS caches revalidate nested ref dentries."""
+    pending = [root]
+    visited = False
+    while pending:
+        current = pending.pop()
+        try:
+            with scandir(current) as entries:
+                visited = True
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+        except OSError:
+            continue
+    return visited
+
+
+def git_metadata_dirs(repo_dir: Path) -> list:
+    """Resolve active Git metadata directories for `repo_dir` (including submodule `gitdir:` and worktree `commondir`)."""
+    try:
+        resolved = repo_dir.resolve()
+    except OSError:
+        return []
+    directories = []
+    for candidate in (resolved, *resolved.parents):
+        marker = candidate / ".git"
+        try:
+            if marker.is_dir():
+                directories.append(marker)
+                break
+            if marker.is_file():
+                lines = marker.read_text(encoding="utf-8", errors="replace").splitlines()
+                first = lines[0].strip() if lines else ""
+                if first.startswith("gitdir:"):
+                    raw_target = first[len("gitdir:") :].strip()
+                    if raw_target:
+                        target = Path(raw_target)
+                        resolved_target = target if target.is_absolute() else (candidate / target).resolve()
+                        if resolved_target.is_dir():
+                            directories.append(resolved_target)
+                break
+        except OSError:
+            break
+    if directories:
+        git_dir = directories[0]
+        commondir_file = git_dir / "commondir"
+        try:
+            if commondir_file.is_file():
+                raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+                if raw_common:
+                    common_path = Path(raw_common)
+                    resolved_common = common_path if common_path.is_absolute() else (git_dir / common_path).resolve()
+                    if resolved_common != git_dir and resolved_common.is_dir():
+                        directories.append(resolved_common)
+        except OSError:
+            return directories
+    return directories
+
+
+def revalidate_git_metadata(repo_dir: Path) -> bool:
+    """Revalidate `.git` metadata directories for `repo_dir` before running Git inside a bind-mounted container."""
+    revalidate_directory(repo_dir)
+    revalidated = False
+    for git_dir in git_metadata_dirs(repo_dir):
+        if not revalidate_directory(git_dir):
+            continue
+        revalidated = True
+        refs_dir = git_dir / "refs"
+        if refs_dir.is_dir():
+            touch_directory_tree(refs_dir)
+        objects_dir = git_dir / "objects"
+        if objects_dir.is_dir():
+            revalidate_directory(objects_dir)
+            pack_dir = objects_dir / "pack"
+            if pack_dir.is_dir():
+                revalidate_directory(pack_dir)
+    return revalidated
+
+
 def run_repo_git(repo_dir: Path, args: list) -> tuple:
     """Run a local read-only `git` command in `repo_dir` without interactive prompts or optional index locks."""
+    revalidate_git_metadata(repo_dir)
     env = dict(environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"

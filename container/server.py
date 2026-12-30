@@ -82,7 +82,7 @@ from envelope import (
     encode_envelope,
 )
 from first_process import FirstProcess, hold_signals, program_command
-from git_tools import compute_sandbox_working_tree_digest, uncommitted_and_untracked_diff
+from git_tools import compute_sandbox_working_tree_digest, revalidate_git_metadata, uncommitted_and_untracked_diff
 from grpc import StatusCode, server as grpc_server
 from health import HealthHTTPServer, WorkspaceHealth
 from part_write import PART_WRITE_FOLDERS, PartWriteRefusal, remove_unfinished_writes, write_part
@@ -1505,6 +1505,7 @@ def git_clone(repo_url: str, branch: str = "main"):
 def git_status(path: str = "."):
     """Return the current repository branch and changes."""
     target = resolve_path(path)
+    revalidate_git_metadata(target)
     branch = require_process_success(
         run_git(["-C", str(target), "branch", "--show-current"], text_lines),
         "git branch",
@@ -1527,6 +1528,7 @@ def git_status(path: str = "."):
 def git_diff(staged: bool = False, path: str = ".", base_ref: str = "", head_ref: str = "", include_untracked: bool = False):
     """Return the whole repository diff, a commit-range diff, or uncommitted tracked and untracked changes."""
     target = resolve_path(path)
+    revalidate_git_metadata(target)
     if base_ref or head_ref:
         validate_git_atom(base_ref, "base_ref")
         validate_git_atom(head_ref, "head_ref")
@@ -1561,6 +1563,7 @@ def git_commit(message: str):
     """Stage all workspace changes and commit them locally."""
     if not isinstance(message, str) or not message.strip():
         raise ToolError("message must be a non-empty string", code="bad_arguments", status=400)
+    revalidate_git_metadata(current_workspace())
     require_process_success(run_git(["add", "-A"]), "git add")
     result = require_process_success(
         run_git(["commit", "-m", message]),
@@ -1575,6 +1578,7 @@ def git_push(remote: str = "origin", branch: str = ""):
     """Push commits directly to the selected remote when networking is enabled."""
     require_network("git_push")
     validate_git_atom(remote, "remote")
+    revalidate_git_metadata(current_workspace())
     if not branch:
         current = require_process_success(
             run_git(["branch", "--show-current"], text_lines),
@@ -1592,6 +1596,7 @@ def git_log(limit: int = 0, path: str = "."):
     """Return the repository's Git commits, newest first, as structured commit records: every commit, or the caller's
     positive `limit` of the most recent."""
     target = resolve_path(path)
+    revalidate_git_metadata(target)
     try:
         requested_limit = int(limit)
     except (TypeError, ValueError) as err:
