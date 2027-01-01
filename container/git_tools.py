@@ -7,6 +7,7 @@ from hashlib import sha256
 from json import dumps as json_dumps
 from os import environ, listdir, readlink, scandir
 from pathlib import Path
+from signal import Signals
 from subprocess import run as subprocess_run
 
 
@@ -111,7 +112,14 @@ def run_repo_git(repo_dir: Path, args: list) -> tuple:
         capture_output=True,
         check=False,
     )
-    result = (int(completed.returncode), completed.stdout, completed.stderr.decode("utf-8", errors="replace").strip())
+    diagnostic = completed.stderr.decode("utf-8", errors="replace").strip()
+    if completed.returncode and not diagnostic:
+        diagnostic = (
+            f"terminated by {Signals(-completed.returncode).name}"
+            if completed.returncode < 0
+            else f"exit status {completed.returncode}"
+        )
+    result = (int(completed.returncode), completed.stdout, diagnostic)
     return result
 
 
