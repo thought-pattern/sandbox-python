@@ -4,12 +4,10 @@ on:
   pull_request:
     paths:
       - "container/requirements.txt"
-      - ".github/workflows/pip-audit.yml"
   push:
     branches: [develop, main]
     paths:
       - "container/requirements.txt"
-      - ".github/workflows/pip-audit.yml"
   workflow_dispatch:
 
 permissions:
